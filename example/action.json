@@ -1,0 +1,7 @@
+{
+  "id": "garden-manual-review-v1",
+  "agent": "Manual review example",
+  "action": "Review the garden note for publication",
+  "outcome": "unknown",
+  "detail": "The editorial decision is still pending."
+}
