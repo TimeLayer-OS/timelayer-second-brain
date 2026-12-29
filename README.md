@@ -2,6 +2,20 @@
 
 [Русский](README.ru.md) · [Italiano](README.it.md)
 
+Keep a separate project directory for each shop, employee or agent. Review the history at home, even without a network connection or API key.
+
+[Download R17.4](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Snapshot guide](https://timelayer-os.com/docs/second-brain/#portable) · [Task receipts](R17.en.md)
+
+## Two ways to take your work with you
+
+**For a reviewer** · Follow the [task guide](R17.en.md). Choose one receipt for the task or one per step. When `export_ready=true`, export the task ZIP. It includes records by default. Review them before sharing.
+
+**For your own use** · [Save a private snapshot](#portable). It carries the wiki, page versions, journal, receipt files and pending IDs. Use encrypted storage for USB or cloud copies. The ZIP itself is unencrypted.
+
+**After a lost response** · Keep the original ID. For an already submitted task request, use `python3 -ISB agent_run.py --home "$DIR" sync` without `--issue`. For a pending single event, use `python3 -ISB second_brain.py --home "$DIR" sync ID` without a balance option. Never repeat the original action to recover proof.
+
+## Start a project
+
 Keep an agent's work in a local project journal. Each new event adds a wiki
 version. You can later request a TimeLayer receipt for the exact record and
 verify it offline. The agent reports what happened. A receipt authenticates
@@ -166,6 +180,8 @@ python3 -B brain.py check example/note.md example/raw/garden.txt \
 ## License
 
 Copyright 2026 TimeLayer. [Apache License 2.0](LICENSE).
+
+<a id="portable"></a>
 
 ## Take a project with you
 

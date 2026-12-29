@@ -2,6 +2,20 @@
 
 [English](README.md) · [Русский](README.ru.md)
 
+Crea una cartella per ogni negozio, dipendente o agente. Puoi leggere la cronologia a casa anche senza rete o chiave API.
+
+[Scarica R17.4](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Trasferire la memoria](https://timelayer-os.com/it/docs/second-brain/#portable) · [Ricevute degli incarichi](R17.it.md)
+
+## Due modi per portare con te il lavoro
+
+**Per chi verifica** · Segui la [guida all’incarico](R17.it.md). Scegli una ricevuta per l’intero incarico o una per ogni passaggio. Quando `export_ready=true`, esporta lo ZIP dell’incarico. Per impostazione predefinita contiene le registrazioni. Controllale prima di condividerlo.
+
+**Per uso personale** · [Salva una copia privata](#portable). Include la wiki, le revisioni delle pagine, il registro, le ricevute e gli ID delle richieste in sospeso. Usa uno spazio cifrato su chiavetta USB o nel cloud. Lo ZIP è in chiaro.
+
+**Se perdi la risposta** · Conserva l’ID originale. Per una richiesta già inviata tramite il registro dell’incarico, usa `python3 -ISB agent_run.py --home "$DIR" sync` senza `--issue`. Per un singolo evento in stato pending, usa `python3 -ISB second_brain.py --home "$DIR" sync ID` senza indicare il saldo. Non ripetere l’azione per recuperare una ricevuta.
+
+## Crea un progetto
+
 Crea un progetto per l’orto, controlla due citazioni della nota di esempio e ritrova il risultato nella cronologia. Per questa prova offline bastano **Python 3.10+** e la libreria standard. Esegui i comandi dalla cartella principale del pacchetto.
 
 ## Controlla la nota
@@ -101,6 +115,8 @@ Chi riceve `record.json` e `receipt.zip` può eseguire l’ultimo comando con un
 ## Licenza
 
 Copyright 2026 TimeLayer. [Apache License 2.0](LICENSE).
+
+<a id="portable"></a>
 
 ## Porta il progetto con te
 
