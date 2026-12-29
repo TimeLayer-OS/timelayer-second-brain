@@ -29,7 +29,7 @@ class Portable(unittest.TestCase):
         note=pages.save_page(self.book,'Shop','First')
         pages.save_page(self.book,'Shop','Second',note['id'],1)
         (self.home/'unrelated.txt').write_text('not part of the journal')
-        info=portable.save(self.home,self.file,'en','Register')
+        info=portable.save(self.home,self.file,'en','Register',plain=True)
         self.assertEqual(info['page_versions'],2)
         with zipfile.ZipFile(self.file) as z:
             self.assertNotIn('state/unrelated.txt',z.namelist())
@@ -44,8 +44,8 @@ class Portable(unittest.TestCase):
         self.calls.assert_not_called()
 
     def test_no_overwrite(self):
-        info=portable.save(self.home,self.file,'it')
-        with self.assertRaises(ValueError):portable.save(self.home,self.file,'en')
+        info=portable.save(self.home,self.file,'it',plain=True)
+        with self.assertRaises(ValueError):portable.save(self.home,self.file,'en',plain=True)
         with self.assertRaises(ValueError):portable.examine(self.file,self.home,info['sha256'],False)
         with self.assertRaises(ValueError):portable.examine(self.file,self.root/'new','0'*64,False)
         self.assertFalse((self.root/'new').exists())
@@ -53,14 +53,14 @@ class Portable(unittest.TestCase):
     def test_mixed_agent_guard(self):
         self.book.record(self.event)
         self.book.record(dict(self.event,id='two',agent='Stock'))
-        with self.assertRaises(ValueError):portable.save(self.home,self.file,'en','Stock')
+        with self.assertRaises(ValueError):portable.save(self.home,self.file,'en','Stock',plain=True)
         self.assertFalse(self.file.exists())
 
     def test_pending_preserved(self):
         self.book.record(self.event)
         with self.assertRaises(TimeoutError):
             self.book.sync('one',lambda *_: (_ for _ in ()).throw(TimeoutError()),proof.verifier)
-        info=portable.save(self.home,self.file,'ru')
+        info=portable.save(self.home,self.file,'ru',plain=True)
         self.assertEqual(info['pending'],1)
         self.assertEqual(info['covered'],0)
         dest=self.root/'new'

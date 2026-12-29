@@ -4,13 +4,13 @@
 
 Keep a separate project directory for each shop, employee or agent. Review the history at home, even without a network connection or API key.
 
-[Download R17.4](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Snapshot guide](https://timelayer-os.com/docs/second-brain/#portable) · [Task receipts](R17.en.md)
+[Download R17.5](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Snapshot guide](https://timelayer-os.com/docs/second-brain/#portable) · [Task receipts](R17.en.md)
 
 ## Two ways to take your work with you
 
-**For a reviewer** · Follow the [task guide](R17.en.md). Choose one receipt for the task or one per step. When `export_ready=true`, export the task ZIP. It includes records by default. Review them before sharing.
+**For a reviewer** · Follow the [task guide](R17.en.md). Choose one receipt for the task or one per step. When `export_ready=true`, run `export`. The task ZIP is unencrypted and includes records by default. Check its contents and share it only with the designated reviewer.
 
-**For your own use** · [Save a private snapshot](#portable). It carries the wiki, page versions, journal, receipt files and pending IDs. Use encrypted storage for USB or cloud copies. The ZIP itself is unencrypted.
+**For your own use** · [Save an encrypted snapshot](#portable). Move the entire project in `Brain.tlbrain`. Keep the passphrase and the original SHA-256 separately. A receipt cannot unlock the archive.
 
 **After a lost response** · Keep the original ID. For an already submitted task request, use `python3 -ISB agent_run.py --home "$DIR" sync` without `--issue`. For a pending single event, use `python3 -ISB second_brain.py --home "$DIR" sync ID` without a balance option. Never repeat the original action to recover proof.
 
@@ -169,7 +169,7 @@ python3 -B brain.py check example/note.md example/raw/garden.txt \
 
 [One ZIP for an agent task](R17.en.md) · [Одно поручение агента в одном ZIP](R17.ru.md) · [Un solo ZIP per l’incarico di un agente](R17.it.md)
 
-**R17.4** · Use `agent_run.py` with Python 3.10+. For `start`, set `--home` to a new path outside the code. Leave the last directory for `start` to create. Keep that path and mode throughout.
+**R17.5** · Use `agent_run.py` with Python 3.10+. For `start`, set `--home` to a new path outside the code. Leave the last directory for `start` to create. Keep that path and mode throughout.
 
 - With `--mode run --count 2`, record both events locally. One receipt covers the pair after the final event. In `steps`, wait for verification before the next action.
 - `plan`, `start`, `record` and `status` use no quota. For a new task, select `--quota free`, `--quota paid` or `--quota free_then_paid` in both `agent_run.py plan` and `agent_run.py start`. To request a receipt explicitly, use the matching `sync --issue free`, `sync --issue paid` or `sync --issue free_then_paid`. The maximum is one receipt for the whole task in `run` or one per step in `steps`.
@@ -183,20 +183,62 @@ Copyright 2026 TimeLayer. [Apache License 2.0](LICENSE).
 
 <a id="portable"></a>
 
-## Take a project with you
+## Move a project in an encrypted snapshot
 
-Keep a separate working directory for each shop, employee, or agent. Save a private snapshot with all events, page revisions, receipt files and pending IDs. Set HOME_DIR to the existing journal directory or the entire TL-Agent run.
+Keep a separate working directory for each shop, employee or agent. The snapshot contains the entire project database, including every note and revision, the journal, receipts and pending request IDs. External attachments and account settings stay on the original device.
 
-Use Python 3.10+ from the extracted client directory. Use the original run folder, not its brain subfolder. Replace NEW_HOME and SHA256 below. Optional `--agent NAME` stops the export if any event belongs to a different agent. It does not filter notes or redact their text. The snapshot includes the project database and may contain private content. External attachments and account settings are not copied. The verifier checks receipt bindings. The original archive hash also covers unsigned notes and the snapshot boundary. Use trusted copies only. Never sync a live SQLite directory via cloud storage.
+Optional `--agent NAME` stops the export if the journal contains an event by another agent. All notes remain in the snapshot. Corporate mode is not available yet.
 
-```sh
-python3 -ISB portable.py save "HOME_DIR" Brain.zip --lang en
-```
+### Prepare both devices
 
-Keep the printed SHA-256 separately. Carry the closed ZIP on a USB drive or store a private encrypted copy in the cloud. The ZIP itself is not encrypted. Unzip locally, open index.html and select English, Italian or Russian. Open verify.html and choose audit.json to check all receipts offline. For an independent check use portable-viewer.html from a separate trusted download.
-
-Restore into a new local directory using the saved digest. Continue from one current copy. No API key is needed to read the snapshot.
+Install Python 3.10+ and the client on each device. In an active virtual environment, install the library with Argon2id and AES-256-GCM support before going offline.
 
 ```sh
-python3 -ISB portable.py restore Brain.zip "NEW_HOME" --sha256 SHA256
+python3 -m pip install 'cryptography>=44'
 ```
+
+Run the commands below from the extracted client directory with the environment active. Saving, restoring and checking existing receipts work offline without an API key or a new receipt.
+
+### Save a private copy
+
+Pause writes. Replace `HOME_DIR` with the journal directory. For TL-Agent use the entire task directory, including its `brain` folder. Choose a new output file outside that directory. The `.tlbrain` format uses encryption by default.
+
+```sh
+python3 -IB portable.py save "HOME_DIR" Brain.tlbrain --lang en
+```
+
+At the hidden terminal prompts, enter a separate passphrase of at least 16 characters twice. Keep it safe. The archive does not store it, and your account cannot reset it. A receipt cannot unlock the file.
+
+Keep the printed SHA-256 separately. Copy only the encrypted `Brain.tlbrain` to the USB drive. Keep the live database on local storage.
+
+### Restore and read offline
+
+On the other device, replace `HASH` with the saved SHA-256 and `NEW_HOME` with a new directory inside a protected local folder. Enter the passphrase when prompted.
+
+```sh
+python3 -IB portable.py restore Brain.tlbrain "NEW_HOME" --sha256 HASH
+```
+
+Open `NEW_HOME/reader/index.html` to read the wiki in English, Italian or Russian. Open `NEW_HOME/reader/verify.html`, select `audit.json` from the same directory and click Verify all. For an independent check, use `portable-viewer.html` from a separate trusted client. The restored files are readable locally. Protect the directory and continue working from one current copy.
+
+### Verify the archive from the terminal
+
+To check the original archive directly, configure an independently obtained `tl-net-verify` executable and the trusted TLNET01 profile with `TIMELAYER_VERIFIER` and `TIMELAYER_TRUST`. Use the same saved `HASH`.
+
+```sh
+python3 -IB portable.py verify Brain.tlbrain --sha256 HASH
+```
+
+The saved SHA-256 covers the entire archive. Receipts cover the recorded data. Wiki edits are unsigned. Confirm execution with the receiving system.
+
+### Protect an existing project ZIP
+
+Use `protect` only for a complete Second Brain snapshot. A task ZIP cannot be converted into a project. Replace `HASH` with the original SHA-256 of `Brain.zip`.
+
+```sh
+python3 -IB portable.py protect Brain.zip New.tlbrain --sha256 HASH
+```
+
+Set the passphrase when prompted. The original ZIP stays in place and remains unencrypted. Store it separately in a secure location. To restore `New.tlbrain`, use that filename and the new SHA-256 printed by `protect`.
+
+Existing ZIP files remain readable and unencrypted. Creating an unencrypted snapshot requires `python3 -IB portable.py save "HOME_DIR" Brain.zip --plain`. Without `--plain` the program refuses a new ZIP snapshot. The separate task ZIP created with `export` is unencrypted. Share it only with the designated reviewer.

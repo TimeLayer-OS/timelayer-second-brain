@@ -1,4 +1,4 @@
-"""Portable snapshot of one private Second Brain home. No network and no key required."""
+"""Offline Second Brain snapshots. Use .tlbrain for encrypted storage. Keep the passphrase and digest separate."""
 from pathlib import Path
 from contextlib import closing, nullcontext
 from hashlib import sha256
@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import agent_run as ar
 import second_brain as brain
-from app import pages, proof
+from app import pages, proof, vault
 from app.journal import Journal
 
 DB = 'knowledge.sqlite3'
@@ -160,11 +160,44 @@ def wiki(rows, notes, info, lang):
     body = brain.render(rows,lang,notes)
     return body.replace('<main><aside>', '<main><aside>'+banner,1).encode()
 
-def save(home, output, lang, agent=None):
-    home = home.expanduser().absolute()
+def output_path(output, plain):
     output = output.expanduser().absolute()
-    require(output.suffix.lower()=='.zip' and output.parent.resolve()==output.parent and
-            not output.is_relative_to(home) and not os.path.lexists(output),'Choose a new ZIP outside the project')
+    suffix = '.zip' if plain else '.tlbrain'
+    if output.suffix.lower()!=suffix:
+        raise vault.VaultError('Use a new .tlbrain filename for encryption. An unencrypted .zip requires --plain.')
+    require(output.parent.resolve()==output.parent and output.parent.is_dir() and
+            not os.path.lexists(output), 'Choose a new file in an existing folder')
+    ar.stopped(output)
+    return output
+
+
+def commit(output, data, home):
+    # No plaintext staging file on the destination medium. Never overwrite.
+    ar.stopped(home)
+    ar.stopped(output)
+    fd=os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0),0o600)
+    try:
+        with os.fdopen(fd,'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        ar.stopped(home)
+        ar.stopped(output)
+        digest=sha256(data).hexdigest()
+        with output.open('rb') as stream:
+            require(hash_file(stream)==digest,'Output verification failed')
+        return digest
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+
+
+def save(home, output, lang, agent=None, *, plain=False):
+    home = home.expanduser().absolute()
+    output = output_path(output,plain)
+    require(not output.is_relative_to(home), 'Choose a destination outside the project')
+    ar.stopped(home)
+    secret=None if plain else vault.prompt(True)
     with tempfile.TemporaryDirectory() as work:
         temp = Path(work).resolve()/'state'
         temp.mkdir(mode=0o700)
@@ -186,29 +219,29 @@ def save(home, output, lang, agent=None):
              hashes={n:ar.sha(data) for n,data in files.items()}))
         require(sum(map(len,files.values()))<=8*LIMIT,'Project too large')
         ar.stopped(home)
-        # Exclusive output also works on USB media without hard links.
-        with output.open('xb') as handle:
-            try:
-                with zipfile.ZipFile(handle,'w',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
-                    for n,data in sorted(files.items()):
-                        z.writestr(n,data)
-                handle.flush()
-                os.fsync(handle.fileno())
-                ar.stopped(home)
-            except BaseException:
-                handle.close()
-                output.unlink(missing_ok=True)
-                raise
-        with output.open('rb') as stream:
-            digest=hash_file(stream)
-        return dict(info,sha256=digest,open='index.html',private=True)
+        stream=io.BytesIO()
+        with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
+            for n,data in sorted(files.items()):
+                z.writestr(n,data)
+        payload=stream.getvalue() if plain else vault.seal(stream.getvalue(),secret)
+        digest=commit(output,payload,home)
+        return dict(info,sha256=digest,open='index.html' if plain else 'restore',
+                    encrypted=not plain,private=True)
 
-def unpack(source, folder, digest):
+
+def checked_bytes(source,digest):
     require(re.fullmatch('[a-fA-F0-9]{64}',digest) and source.is_file() and not source.is_symlink(),
             'Original archive and SHA-256 required')
+    ar.stopped(source)
     with source.open('rb') as stream:
-        require(hash_file(stream)==digest.lower(),'Archive digest differs')
-        stream.seek(0)
+        require(0 < os.fstat(stream.fileno()).st_size <= vault.MAX_FILE, 'Archive size')
+        data=stream.read(os.fstat(stream.fileno()).st_size+1)
+    require(len(data)<=vault.MAX_FILE and sha256(data).hexdigest()==digest.lower(),'Archive digest differs')
+    return data
+
+
+def unpack(data, folder):
+    with io.BytesIO(data) as stream:
         with zipfile.ZipFile(stream) as z:
             names=z.namelist()
             require(len(set(names))==len(names)<=530 and sum(x.file_size for x in z.infolist())<=8*LIMIT,
@@ -235,7 +268,18 @@ def unpack(source, folder, digest):
                     os.fsync(target.fileno())
             return meta, meta['hashes']['audit.json']
 
-def examine(source, destination, digest, verify):
+def examine(source, destination, digest, verify, *, protect_to=None):
+    source=source.expanduser().absolute()
+    suffix=source.suffix.lower()
+    require(suffix in ('.zip','.tlbrain'), 'Unknown snapshot format')
+    if protect_to is not None:
+        require(suffix=='.zip' and destination is None and not verify, 'Choose a legacy ZIP')
+        protect_to=output_path(protect_to,False)
+    data=checked_bytes(source,digest)
+    if suffix=='.tlbrain':
+        data=vault.unseal(data,vault.prompt(False))
+    elif not data.startswith(b'PK\x03\x04'):
+        raise vault.VaultError('Invalid legacy snapshot.')
     dest=destination.expanduser().absolute() if destination else None
     if dest:
         require(dest.resolve()==dest and not os.path.lexists(dest) and dest.parent.is_dir(),
@@ -244,13 +288,28 @@ def examine(source, destination, digest, verify):
     with tempfile.TemporaryDirectory(dir=dest.parent if dest else None) as base:
         folder=Path(base).resolve()/'state'
         folder.mkdir(mode=0o700)
-        meta,audit_hash=unpack(source.expanduser(),folder,digest)
+        meta,audit_hash=unpack(data,folder)
         info,rows,notes,audit,package=inspect(folder,verify)
         require(ar.sha(audit)==audit_hash and dict(info,signatures_checked=False)==meta['info'],
                 'Audit does not match the saved state')
         require(meta['hashes'].get('TimeLayer.zip')==(ar.sha(package) if package else None),
                 'Unexpected run receipt')
+        ar.stopped(source)
+        if protect_to is not None:
+            payload=vault.seal(data,vault.prompt(True))
+            new_digest=commit(protect_to,payload,source)
+            return dict(info,sha256=new_digest,encrypted=True,original_unencrypted=True,private=True)
         if dest:
+            # Build the reader from this trusted install, never run archive HTML.
+            reader=folder/'reader'
+            reader.mkdir(mode=0o700)
+            for lang in LANG:
+                rendered=wiki(rows,notes,dict(info,signatures_checked=False),lang)
+                (reader/('wiki-'+lang+'.html')).write_bytes(rendered)
+                if lang==meta['lang']:
+                    (reader/'index.html').write_bytes(rendered)
+            (reader/'audit.json').write_bytes(audit)
+            (reader/'verify.html').write_bytes((HERE/'portable-viewer.html').read_bytes())
             if kind(folder):
                 ar.Run(folder).publish()
             else:
@@ -268,6 +327,11 @@ def main():
     save_cmd.add_argument('zip',type=Path)
     save_cmd.add_argument('--lang',choices=LANG,default='en')
     save_cmd.add_argument('--agent',help='Require every event to belong to this agent. All project pages are included.')
+    save_cmd.add_argument('--plain',action='store_true',help='Explicitly write an unencrypted .zip with all private data')
+    protect=sub.add_parser('protect',help='Encrypt an existing complete Second Brain ZIP. The original remains unencrypted.')
+    protect.add_argument('zip',type=Path)
+    protect.add_argument('output',type=Path)
+    protect.add_argument('--sha256',required=True)
     for action in ('restore','verify'):
         cmd=sub.add_parser(action,help='Restore to a new folder' if action=='restore' else 'Check all receipts with the independently installed offline verifier')
         cmd.add_argument('zip',type=Path)
@@ -277,13 +341,18 @@ def main():
     args=parser.parse_args()
     try:
         if args.operation=='save':
-            info=save(args.home,args.zip,args.lang,args.agent)
+            info=save(args.home,args.zip,args.lang,args.agent,plain=args.plain)
+        elif args.operation=='protect':
+            info=examine(args.zip,None,args.sha256,False,protect_to=args.output)
         else:
             info=examine(args.zip,getattr(args,'destination',None),args.sha256,args.operation=='verify')
         print(json.dumps(info,sort_keys=True))
         if args.operation=='verify' and (not info['signatures_checked'] or info['events']!=info['covered']):
             return 3
         return 0
+    except vault.VaultError as error:
+        print(str(error),file=sys.stderr)
+        return 2
     except Exception as error:
         print('Portable operation stopped. Check the original home, agent, destination, archive digest and verifier. '
               'No receipt was requested. ('+type(error).__name__+')',file=sys.stderr)
