@@ -150,14 +150,31 @@ class Run:
 
         return [('run',self.cfg['manifest_request'],raw,None)]
     def sync(self,transport=None):
+        return self._sync(transport,issue=self.cfg['quota'])
+    def _sync(self,transport,*,issue):
         self.guard()
         before=self.status(report=True)
         need(not before['manual_review'],'reservation missing, review original request')
+        allow_issue=issue==self.cfg['quota']
+        defer_from=None
+        if before['without_reservation']:
+            need(allow_issue or (issue is None and before['lookup_only']),
+                 'choose the agreed --issue balance explicitly')
+            if not allow_issue:
+                # A lookup is safe only for a contiguous reserved prefix.
+                tail=before['requests'][-before['without_reservation']:]
+                need(all(req['state']=='without_reservation' for req in tail),
+                     'reservation gap, review original requests')
+                defer_from=tail[0]['key']
         if before['repair_local']:self.repair_local()
         for key,rid,raw,row in self.intents():
             self.guard()
             digest=sha(raw);src=self.cfg['quota']
             state=self.home/(key+'.intent');zipfile_=self.home/(key+'.zip')
+            # A restored steps journal can have local events after a lost reply.
+            if key==defer_from:break
+            reserved=state.exists()
+            need(reserved or allow_issue,'intent lost, manual reconciliation needed')
             intent=dict(request_id=rid,action_hex=digest,quota=src)
             if zipfile_.exists():
                 need(read(state)==encode(intent),'identity')
@@ -174,7 +191,7 @@ class Run:
                     need(read(state)==encode(intent),'changed intent')
                     if method=='issue':method='get'
                 else:
-                    need(method=='issue','intent lost, manual reconciliation needed')
+                    need(allow_issue and not reserved and method=='issue','intent lost, manual reconciliation needed')
                     store(state,encode(intent))
                 self.guard()
                 result=(transport or proof.transport)(method,rid,digest,quota_source=src if method=='issue' else None)
@@ -183,10 +200,10 @@ class Run:
                 else:
                     need(result.get('request_id')==rid and result.get('action_hex')==digest,'unconfirmed, use sync')
                 return result
-            print(f'TimeLayer {key}: '+('lookup only' if state.exists() else f'1 {src} receipt'),file=sys.stderr,flush=True)
+            print(f'TimeLayer {key}: '+('lookup only' if reserved else f'1 {src} receipt'),file=sys.stderr,flush=True)
             if not transport:
                 proof.preflight()
-                if not state.exists():proof.check_quota(src)
+                if not reserved:proof.check_quota(src)
             if row:
                 try:blob=self.j.sync(row['event']['id'],send,proof.verifier)['proof']
                 finally:self.publish()
@@ -374,10 +391,7 @@ def command():
         if args.command=='status':return r.status(report=args.report)
         if args.command=='repair-local':return r.repair_local()
         if args.command=='sync':
-            for key,_,_,_ in r.intents():
-                if not (home/(key+'.intent')).exists():
-                    need(args.issue==r.cfg['quota'],'choose the agreed --issue balance explicitly')
-            return r.sync()
+            return r._sync(None,issue=args.issue)
         if args.command=='export':
             return r.export(args.file,args.include)
         if args.command=='record':

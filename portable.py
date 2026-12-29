@@ -1,5 +1,6 @@
 """Offline Second Brain snapshots. Use .tlbrain for encrypted storage. Keep the passphrase and digest separate."""
 from pathlib import Path
+from copy import copy
 from contextlib import closing, nullcontext
 from hashlib import sha256
 from base64 import b64encode
@@ -99,8 +100,6 @@ def inspect(home, verify=False):
     for page in library:
         if page['id'] not in own:
             notes.extend(reversed(pages.history(journal, page['id'])))
-    if run:
-        notes = run.summary_view(notes, rows)
     checks = []
     package = None
     if run:
@@ -145,7 +144,16 @@ def inspect(home, verify=False):
         info['pending']=1
     return info, rows, notes, audit, package
 
-def wiki(rows, notes, info, lang):
+def reader_notes(run, rows, notes, lang):
+    # Keep every revision of edited pages in its original language.
+    edited = {p['id'] for p in notes if p['version'] > 1}
+    originals = [p for p in notes if p['id'] not in edited]
+    view = copy(run)
+    view.lang = lang
+    localized = {p['id']: p for p in view.summary_view(originals, rows)}
+    return [localized.get(p['id'], p) for p in notes]
+
+def wiki(rows, notes, info, lang, run=None):
     labels = dict(
       en=('Open the offline verifier','Choose audit.json from this folder. The status shown here comes from the saved copy. Verify the receipts independently. Page edits are not signed.', 'Receipts','Covered events','Page versions','Pending'),
       it=('Apri il verificatore offline','Seleziona audit.json in questa cartella. Lo stato visualizzato proviene dalla copia salvata. Verifica le ricevute in modo indipendente. Le revisioni delle pagine non sono firmate.', 'Ricevute','Eventi coperti','Versioni delle pagine','In attesa'),
@@ -157,6 +165,8 @@ def wiki(rows, notes, info, lang):
               f'<p>{covered} · {info["covered"]} / {info["events"]}<br>{pending} · {info["pending"]}<br>'
               f'{versions} · {info["page_versions"]}</p><a href="verify.html?lang={lang}">{button} ↗</a>'
               f'<p class="muted">{text}</p></article>')
+    if run and notes and info['covered'] == len(rows):
+        notes = reader_notes(run, rows, notes, lang)
     body = brain.render(rows,lang,notes)
     return body.replace('<main><aside>', '<main><aside>'+banner,1).encode()
 
@@ -202,17 +212,18 @@ def save(home, output, lang, agent=None, *, plain=False):
         temp = Path(work).resolve()/'state'
         temp.mkdir(mode=0o700)
         snapshot(home,temp)
-        info, rows, notes, audit, run = inspect(temp)
+        info, rows, notes, audit, package = inspect(temp)
         if agent is not None:
             require(rows and all(row['event']['agent']==agent for row in rows),'Use a dedicated project for this agent')
-        view = {l:wiki(rows,notes,info,l) for l in LANG}
+        run = ar.Run(temp) if kind(temp) else None
+        view = {l:wiki(rows,notes,info,l,run) for l in LANG}
         files = {'index.html':view[lang], 'audit.json':audit,
                  'verify.html':(HERE/'portable-viewer.html').read_bytes(),
                  **{'wiki-'+l+'.html':v for l,v in view.items()}}
-        if run:
-            files['TimeLayer.zip']=run
-        states = source_files(temp) if kind(temp) else {}
-        db = 'brain/'+DB if kind(temp) else DB
+        if package:
+            files['TimeLayer.zip']=package
+        states = source_files(temp) if run else {}
+        db = 'brain/'+DB if run else DB
         states[db]=(temp/db).read_bytes()
         files.update({'state/'+n:data for n,data in states.items()})
         files['snapshot.json']=ar.encode(dict(format=FORMAT,lang=lang,info=info,
@@ -303,15 +314,16 @@ def examine(source, destination, digest, verify, *, protect_to=None):
             # Build the reader from this trusted install, never run archive HTML.
             reader=folder/'reader'
             reader.mkdir(mode=0o700)
+            run = ar.Run(folder) if kind(folder) else None
             for lang in LANG:
-                rendered=wiki(rows,notes,dict(info,signatures_checked=False),lang)
+                rendered=wiki(rows,notes,dict(info,signatures_checked=False),lang,run)
                 (reader/('wiki-'+lang+'.html')).write_bytes(rendered)
                 if lang==meta['lang']:
                     (reader/'index.html').write_bytes(rendered)
             (reader/'audit.json').write_bytes(audit)
             (reader/'verify.html').write_bytes((HERE/'portable-viewer.html').read_bytes())
-            if kind(folder):
-                ar.Run(folder).publish()
+            if run:
+                run.publish()
             else:
                 brain.publish(Journal(folder/DB),folder,meta['lang'])
             ar.stopped(dest)

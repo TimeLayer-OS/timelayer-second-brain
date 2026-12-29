@@ -4,7 +4,7 @@
 
 Crea una cartella per ogni negozio, dipendente o agente. Puoi leggere la cronologia a casa anche senza rete o chiave API.
 
-[Scarica R17.5](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Trasferire la memoria](https://timelayer-os.com/it/docs/second-brain/#portable) · [Ricevute degli incarichi](R17.it.md)
+[Scarica R17.6](https://timelayer-os.com/downloads/timelayer-second-brain.zip) · [Trasferire la memoria](https://timelayer-os.com/it/docs/second-brain/#portable) · [Ricevute degli incarichi](R17.it.md)
 
 ## Due modi per portare con te il lavoro
 
@@ -104,12 +104,14 @@ Chi riceve `record.json` e `receipt.zip` può eseguire l’ultimo comando con un
 
 [Un solo ZIP per l’incarico di un agente](R17.it.md) · [One ZIP for an agent task](R17.en.md) · [Одно поручение агента в одном ZIP](R17.ru.md)
 
-**R17.5** · Usa `agent_run.py` con Python 3.10+. Per `start` indica in `--home` un percorso nuovo fuori dal codice. Lascia che `start` crei l’ultima cartella. Mantieni lo stesso percorso e la modalità scelta.
+**R17.6** · Usa `agent_run.py` con Python 3.10+. Per `start` indica in `--home` un percorso nuovo fuori dal codice. Lascia che `start` crei l’ultima cartella. Mantieni lo stesso percorso e la modalità scelta.
 
 - Con `--mode run --count 2` registra entrambi gli eventi in locale. Una sola ricevuta copre la coppia dopo l’evento finale. In `steps` attendi la verifica prima dell’azione successiva.
 - `plan`, `start`, `record` e `status` non consumano quota. Per un nuovo incarico scegli la stessa opzione in `agent_run.py plan` e `agent_run.py start` fra `--quota free`, `--quota paid` e `--quota free_then_paid`. Per richiedere una ricevuta usa il comando corrispondente fra `sync --issue free`, `sync --issue paid` e `sync --issue free_then_paid`. Il massimo è una ricevuta per l’intero incarico in `run` oppure una per ogni passaggio in `steps`.
 - Con il tuo consenso esplicito, `free_then_paid` usa prima la quota Free. Può usare il saldo già acquistato solo quando le operazioni confermate hanno esaurito la quota Free giornaliera o mensile. Nessun acquisto o rinnovo automatico del saldo. Un errore 429, un’interruzione della connessione o una richiesta in sospeso non autorizzano da soli l’uso del saldo a pagamento.
 - Se l’esito è incerto, consulta solo lo stato tramite l’ID originale. Non ripetere l’azione. Per una richiesta già inviata usa `sync` senza `--issue` con lo stesso `--home`. Fermati in caso di `STOP`.
+- Se perdi la risposta alla prima richiesta di ricevuta, esegui `sync` senza `--issue` nella stessa cartella `--home`. Il comando verifica l’ID della richiesta originale senza emettere una seconda ricevuta, anche se ci sono passaggi ancora da inviare. Dopo la conferma del primo risultato, puoi inviare questi passaggi solo eseguendo esplicitamente `sync --issue` con la quota iniziale.
+- Nelle copie salvate e ripristinate, il riepilogo di sistema segue la lingua della pagina. Le tue annotazioni restano nella lingua originale.
 - Nella cartella del programma esegui `python3 -ISB agent_run.py --home "$DIR" status --report` con il percorso del registro originale. In `requests` trovi l’ID della richiesta di ricevuta (`request_id`) e il suo SHA-256 (`action_hex`) per ogni passaggio o per l’incarico concluso. Confrontali con i dati nel tuo account. `run_id` identifica l’intero incarico.
 
 ## Licenza
