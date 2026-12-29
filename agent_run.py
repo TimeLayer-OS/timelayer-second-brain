@@ -73,6 +73,49 @@ def manifest(cfg,rows):
 def stopped(root):
     for d in (root,root.parent,root/'brain',Path(__file__).resolve().parent):
         need(not os.path.lexists(d/'STOP'),'STOP')
+
+def receipt_state(row, reserved, present):
+    """Classify a receipt slot after the caller has checked its local evidence."""
+    if present:return 'verified'
+    if reserved:
+        return 'repair_local' if row and row['status']=='verified' else 'lookup_only'
+    if row and row['status']!='local':return 'manual_review'
+    return 'without_reservation'
+
+def receipt_progress(states, closed, installed):
+    # One entry per required receipt, not per event or attempted request.
+    verified=states.count('verified')
+    return dict(pending=len(states)-verified, lookup_only=states.count('lookup_only'),
+                without_reservation=states.count('without_reservation'),
+                export_ready=bool(closed and installed and verified and verified==len(states)))
+
+def export_hint(status, lang):
+    def tr(en,it,ru):
+        return {'en':en,'it':it,'ru':ru}[lang]
+    if status['manual_review']:
+        hint=tr('Review the original request manually.','Controlla manualmente la richiesta originale.',
+                'Сверьте исходный запрос вручную.')
+    elif status['repair_local']:
+        hint=tr('Restore the missing local files with repair-local.',
+                'Ripristina i file locali mancanti con repair-local.',
+                'Восстановите недостающие файлы командой repair-local.')
+    elif status['lookup_only']:
+        hint=tr('Check the existing request with sync, without --issue.',
+                'Controlla la richiesta esistente con sync senza --issue.',
+                'Проверьте прежний запрос через sync без --issue.')
+    elif status['without_reservation']:
+        hint=(tr('Obtain the first receipt before continuing.',
+                 'Ottieni la prima ricevuta prima di continuare.',
+                 'Сначала получите первую квитанцию.') if not status['verified'] else
+              tr('Obtain the missing receipt before continuing.',
+                 'Ottieni la ricevuta mancante prima di continuare.',
+                 'Сначала получите недостающую квитанцию.'))
+    else:
+        hint=tr('Finish recording the run first.', 'Completa prima la registrazione delle attività.',
+                'Сначала завершите запись поручения.')
+    events=tr('Events','Eventi','События')
+    return f"{events} {status['events']}/{status['planned']}. {hint} status --report"
+
 class Run:
     def __init__(self,home):
         self.home=Path(home).absolute()
@@ -91,7 +134,14 @@ class Run:
         cfg=plan(mode,count,quota,requires)
         need(re.fullmatch('[A-Za-z0-9._-]{1,64}',project) and home.resolve()==home,'project or directory')
         cfg.update(project=project,run_id=str(uuid.uuid4()),manifest_request=str(uuid.uuid4()))
-        home.mkdir(mode=0o700,parents=True,exist_ok=False)
+        try:
+            home.mkdir(mode=0o700,parents=True,exist_ok=False)
+        except FileExistsError:
+            raise ValueError({
+                'en':'Path already exists. Choose a new path or check the existing run with status --report.',
+                'it':'Percorso già esistente. Scegli un nuovo percorso o usa status --report.',
+                'ru':'Путь уже существует. Выберите новый путь или проверьте журнал через status --report.'
+            }[lang or 'ru']) from None
         Journal(brain.project_path(home/'brain',True))
         if lang:store(home/'wiki.lang',lang.encode('ascii'))
         store(home/'plan.json',encode(cfg))
@@ -258,8 +308,7 @@ class Run:
         closed=bool(rows and detail(rows[-1])['final'])
         installed=os.path.lexists(self.home/'manifest.json')
         fixes=['manifest'] if closed and not installed else []
-        verified=0
-        lookup=manual=unreserved=0
+        states=[]
         requests=[]
         for key,uid,raw,row in intents:
             self.guard()
@@ -269,25 +318,15 @@ class Run:
             digest=sha(raw)
             if exists:
                 need(read(intent)==encode(dict(request_id=uid,action_hex=digest,quota=self.cfg['quota'])),'intent')
-            if os.path.lexists(path):
+            present=os.path.lexists(path)
+            if present:
                 need(exists,'missing receipt binding')
                 blob=read(path)
                 if row:need(row['status']=='verified' and row['proof']==blob,'stored proof mismatch')
                 proof.verify_zip(blob,digest)
-                verified+=1
-                state='verified'
-            elif row and row['status']=='verified' and exists:
-                fixes.append(key)
-                state='repair_local'
-            elif exists:
-                lookup+=1
-                state='lookup_only'
-            elif row and row['status']!='local':
-                manual+=1
-                state='manual_review'
-            else:
-                unreserved+=1
-                state='without_reservation'
+            state=receipt_state(row,exists,present)
+            states.append(state)
+            if state=='repair_local':fixes.append(key)
             if report:
                 # The account identifies a receipt by this pair, not by run_id.
                 # A local reservation alone does not establish server acceptance.
@@ -295,15 +334,15 @@ class Run:
                 requests.append(dict(key=key,request_id=uid,action_hex=digest,state=state))
         self.guard()
         need(rows==self.rows() and installed==os.path.lexists(self.home/'manifest.json'),'journal changed')
-        result=dict(mode=self.cfg['mode'],run_id=self.cfg['run_id'],events=len(rows),verified=verified,
-                    pending=len(intents)-verified,closed=closed)
+        progress=receipt_progress(states,closed,installed)
+        result=dict(mode=self.cfg['mode'],run_id=self.cfg['run_id'],events=len(rows),
+                    verified=states.count('verified'),pending=progress['pending'],closed=closed)
         if report:
             result.update(requests=requests,planned=self.cfg['events'],manifest_present=installed,repair_local=fixes,
-                          manual_review=manual,lookup_only=lookup,without_reservation=unreserved,
+                          manual_review=states.count('manual_review'),
                           outcome=rows[-1]['event']['outcome'] if closed else None,
                           complete=detail(rows[-1])['complete'] if closed else None,
-                          export_ready=bool(closed and installed and verified and verified==len(intents)),
-                          external_execution_confirmed=False)
+                          external_execution_confirmed=False,**progress)
         return result
 
     def repair_local(self):
@@ -331,8 +370,11 @@ class Run:
         return result
 
     def export(self,output,include=None):
-        status=self.status()
-        need(os.path.lexists(self.home/'manifest.json'),'missing manifest, use repair-local')
+        report=self.status(report=True)
+        if not report['export_ready']:
+            raise ValueError(export_hint(report,self.lang))
+        status={k:report[k] for k in ('mode','run_id','events','verified','pending','closed')}
+        need(os.path.lexists(self.home/'manifest.json'),'manifest changed')
         need(status['closed'] and not status['pending'] and status['verified'],'unconfirmed')
         m=read(self.home/'manifest.json')
         rows=self.rows()

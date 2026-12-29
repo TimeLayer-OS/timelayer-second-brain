@@ -103,24 +103,27 @@ def inspect(home, verify=False):
     checks = []
     package = None
     if run:
+        states = []
         expected = {'plan.json','wiki.lang','manifest.json'}
         for key,rid,raw,row in run.intents(rows=rows):
             intent = home / (key+'.intent')
             receipt = home / (key+'.zip')
             expected.update([intent.name,receipt.name])
-            if intent.exists():
+            reserved, present = intent.exists(), receipt.exists()
+            if reserved:
                 require(ar.read(intent)==ar.encode(dict(request_id=rid,action_hex=ar.sha(raw),quota=run.cfg['quota'])),
                         'Reservation identity mismatch')
             if row and row['status']!='local':
-                require(intent.exists(),'Missing original reservation')
-            if receipt.exists():
-                require(intent.exists(),'Missing original reservation')
+                require(reserved,'Missing original reservation')
+            if present:
+                require(reserved,'Missing original reservation')
                 if row:
                     require(ar.read(receipt)==row['proof'],'Step receipt differs from journal')
                 else:
                     require(ar.read(home/'manifest.json')==raw,'Manifest missing')
                     checks.append((ar.read(receipt),ar.sha(raw)))
                     package = whole(run, rows, raw)
+            states.append(ar.receipt_state(row, reserved, present))
         require(not set(source_files(home)).difference(expected), 'Unexpected run evidence')
         require(run.cfg['mode']!='run' or all(r['status']=='local' for r in rows),'Mixed receipt modes')
     for row in rows:
@@ -140,9 +143,26 @@ def inspect(home, verify=False):
     info = dict(kind=run.cfg['mode'] if run else 'journal', events=len(rows), page_versions=len(notes),
                 receipts=len(checks), pending=sum(r['status']=='pending' for r in rows),
                 covered=len(rows) if package else len(checks), signatures_checked=bool(verify and checks))
-    if run and run.cfg['mode']=='run' and not package and (home/'run.intent').exists():
-        info['pending']=1
+    if run:
+        # A saved local state never attests to signatures or to server acceptance.
+        closed=bool(rows and ar.detail(rows[-1])['final'])
+        info.update(ar.receipt_progress(states, closed, (home/'manifest.json').exists()))
     return info, rows, notes, audit, package
+
+def matches_saved_info(saved, info, rows, folder, package):
+    current=dict(info,signatures_checked=False)
+    if ar.encode(saved)==ar.encode(current):
+        return True
+    if info['kind']=='journal':
+        return False
+    # Older portable/1 copies recorded only submitted steps or a reserved run.
+    # Match the entire old schema against the restored state, then show current counts.
+    for field in ('lookup_only','without_reservation','export_ready'):
+        del current[field]
+    current['pending']=sum(r['status']=='pending' for r in rows)
+    if info['kind']=='run' and not package and (folder/'run.intent').exists():
+        current['pending']=1
+    return ar.encode(saved)==ar.encode(current)
 
 def reader_notes(run, rows, notes, lang):
     # Keep every revision of edited pages in its original language.
@@ -159,10 +179,22 @@ def wiki(rows, notes, info, lang, run=None):
       it=('Apri il verificatore offline','Seleziona audit.json in questa cartella. Lo stato visualizzato proviene dalla copia salvata. Verifica le ricevute in modo indipendente. Le revisioni delle pagine non sono firmate.', 'Ricevute','Eventi coperti','Versioni delle pagine','In attesa'),
       ru=('Открыть офлайн-верификатор','Выберите audit.json из этой папки. Здесь показан сохранённый статус. Проверьте квитанции независимо. Правки страниц не подписаны.', 'Квитанции','События с квитанцией','Версии страниц','Ожидают подтверждения'))
     button, text, count, covered, versions, pending = labels[lang]
+    progress=f'{pending} · {info["pending"]}<br>'
+    if info['kind']!='journal':
+        due,unreserved,lookup,ready,yes,no={
+          'en':('Unconfirmed receipts','Without a local reservation','Reserved requests with an unknown outcome',
+                'Ready for receipt export after verification','Yes','No'),
+          'it':('Ricevute non confermate','Senza prenotazione locale','Richieste prenotate con esito incerto',
+                'Esportazione delle ricevute possibile dopo la verifica','Sì','No'),
+          'ru':('Неподтверждённые квитанции','Без локальной брони','Запросы с бронью и неизвестным исходом',
+                'Экспорт квитанций доступен после проверки','Да','Нет')
+        }[lang]
+        progress=(f'{due} · {info["pending"]}<br>{unreserved} · {info["without_reservation"]}<br>'
+                  f'{lookup} · {info["lookup_only"]}<br>{ready} · {yes if info["export_ready"] else no}<br>')
     links = ' · '.join('<a href="wiki-'+code+'.html" lang="'+code+'">'+title+'</a>'
                        for code,title in [('en','English'),('it','Italiano'),('ru','Русский')])
     banner = (f'<article><div>{links}</div><h2>{count} · {info["receipts"]}</h2>'
-              f'<p>{covered} · {info["covered"]} / {info["events"]}<br>{pending} · {info["pending"]}<br>'
+              f'<p>{covered} · {info["covered"]} / {info["events"]}<br>{progress}'
               f'{versions} · {info["page_versions"]}</p><a href="verify.html?lang={lang}">{button} ↗</a>'
               f'<p class="muted">{text}</p></article>')
     if run and notes and info['covered'] == len(rows):
@@ -301,7 +333,7 @@ def examine(source, destination, digest, verify, *, protect_to=None):
         folder.mkdir(mode=0o700)
         meta,audit_hash=unpack(data,folder)
         info,rows,notes,audit,package=inspect(folder,verify)
-        require(ar.sha(audit)==audit_hash and dict(info,signatures_checked=False)==meta['info'],
+        require(ar.sha(audit)==audit_hash and matches_saved_info(meta['info'],info,rows,folder,package),
                 'Audit does not match the saved state')
         require(meta['hashes'].get('TimeLayer.zip')==(ar.sha(package) if package else None),
                 'Unexpected run receipt')
