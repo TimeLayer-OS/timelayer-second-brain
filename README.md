@@ -1,6 +1,6 @@
 # TimeLayer Second Brain
 
-[Русский](README.ru.md)
+[Русский](README.ru.md) · [Italiano](README.it.md)
 
 Keep an agent's work in a local project journal. Each new event adds a wiki
 version. You can later request a TimeLayer receipt for the exact record and
@@ -9,22 +9,19 @@ the record, without judging whether the agent's report is true.
 
 ## Start offline
 
-Use **Python 3.10+** and its standard library. Run these commands from the
-downloaded project root. Choose a new or empty private directory per project,
-outside the source tree. No account is needed for local recording.
+Use **Python 3.10+** and the standard library from the package root. The sample project uses `~/garden-brain`, a private directory outside the source tree. Start with a new or empty directory. Keep the same `--home "$DIR"` for this project in all subsequent commands.
+
+For wiki headings and messages, choose `--lang en`, `--lang it` or `--lang ru` (default). Place the option before the `second_brain.py` subcommand. The example uses English. Switching the wiki language leaves the event text and IDs unchanged.
 
 ```sh
 DIR="$HOME/garden-brain"
 python3 -IB example/agent.py --home "$DIR" --lang en
 python3 -IB second_brain.py --home "$DIR" --lang en record < example/action.json
-python3 -IB second_brain.py --home "$DIR" history
+python3 -IB second_brain.py --home "$DIR" --lang en history
 python3 -IB second_brain.py --home "$DIR" --lang en wiki
 ```
 
-Open `wiki.html` in that directory. The CLI refreshes it after recording or
-syncing. Use `wiki` to rebuild it and `history` for JSON summaries without
-free text. Keep the wiki, `knowledge.sqlite3` and exports private. Use
-`--lang ru` (default) or `--lang en` before the CLI command.
+Open `~/garden-brain/wiki.html`. Recording and syncing refresh it. Use `wiki` to rebuild it. `history` reads JSON summaries from an **existing project directory** containing `knowledge.sqlite3`. If the path is wrong, point `--home` to the directory used for the first record. Keep the database, wiki and exports private.
 
 The [agent](example/agent.py) checks the bundled garden quotations and
 automatically records a successful check without copying the documents.
@@ -41,15 +38,21 @@ dots, underscores or hyphens. Outcomes are `done`, `failed`, `unknown` or
 Conflicting data is rejected. Give each genuinely new action a new ID.
 Keep secrets out of all fields.
 
+The manual example records `outcome=unknown`. When an action has an unknown outcome, only read its status from the recipient using the original ID. Never repeat the action or assign a different ID. Stop at `STOP`.
+
 ## Write and revise a wiki page
 
-Save the page text in a UTF-8 file. Creation returns an ID and a version.
-To edit, use that ID and the current version. A stale edit is rejected.
+Save your initial text and revision in `notes.txt` and `next.txt` as UTF-8. Create the page with the first command.
 
 ```sh
 python3 -IB second_brain.py --home "$DIR" --lang en page --title "Decisions" < notes.txt
-python3 -IB second_brain.py --home "$DIR" --lang en page --title "Decisions" --id PAGE_ID --version 1 < next.txt
-python3 -IB second_brain.py --home "$DIR" revisions PAGE_ID
+```
+
+Set the shell variable `PAGE_ID` to the returned `id` before continuing. Use `--version 1` only while version 1 is current. The client rejects stale edits.
+
+```sh
+python3 -IB second_brain.py --home "$DIR" --lang en page --title "Decisions" --id "${PAGE_ID:?}" --version 1 < next.txt
+python3 -IB second_brain.py --home "$DIR" --lang en revisions "${PAGE_ID:?}"
 ```
 
 Add `--show-text` to `revisions` to print private text on your own device.
@@ -70,44 +73,48 @@ independently of any receipt. Set these environment variables to absolute paths.
   `pq.roster`, `network.hex`, `genesis_pin.hex` and `pin.hex`.
   Use independent regular files without symbolic or hard links.
 
-**Issuing a receipt consumes your account allowance.** Check your
+**Issuing a receipt can consume free or paid quota.** Check your
 [dashboard](https://cabinet.timelayer-os.com/dashboard) first. Use a local
 secret manager to inject `TIMELAYER_API_KEY` only for the requesting process.
 Never paste a key into code, agent instructions, chats or command arguments.
-The issuance request sends the request ID and record digest over HTTPS.
+The issuance request sends the request ID, record digest and selected balance over HTTPS.
 The document and journal text stay local.
 
+The offline example records locally. For an optional new request, select a `local` event with a known outcome in `history` and set `EVENT_ID` to its `id`. Supply the key only to the requesting `sync` process. The following command explicitly authorises one free receipt after configuration and a successful quota check.
+
 ```sh
-python3 -IB example/agent.py --home "$DIR" --lang en --receipt
+python3 -IB second_brain.py --home "$DIR" --lang en sync "${EVENT_ID:?}" --free
 ```
 
-For stricter credential isolation, run the agent offline and supply the key
-only to `sync` below. Replace `ID` with the event ID from `history`.
+`sync ID --free` uses only the free allowance. `sync ID --paid` requires separate consent to spend one purchased receipt. The client checks `GET /v1/quota` and stops if access, availability or the check fails. Keep the selected quota policy.
+
+For one new event in `second_brain.py`, choose a single balance option. `--free` uses Free only. `--paid` spends from the purchased balance only. To allow Free first with paid fallback, use `record --receipt --free-then-paid` with the event on stdin **or** `sync ID --free-then-paid` for an existing `local` event with a known outcome. Replace `ID` with the event ID from `history`. Each event can use at most one receipt. If a response is lost, check `history`. For `pending`, use only `sync ID` in the original project without any balance option.
+
+With explicit approval, `free_then_paid` uses Free first. It can draw on your existing paid balance only when confirmed operations have exhausted the daily or monthly Free allowance. No automatic purchase or top-up. A 429 response, lost connection or pending request alone never authorises paid issuance.
 
 | Status | Next step |
 | --- | --- |
-| `local` | Saved locally. `sync ID` can initiate issuance and consume allowance. |
-| `pending` | Outcome uncertain. Use `sync ID` to check and reconcile the same request. |
-| `verified` | The receipt passed local verification. Repeat sync skips issuance. |
+| `local` | The record is local. Plain `sync ID` leaves it local. |
+| `pending` | Check the submitted request with `sync ID` using the original event ID and project. Omit all balance flags. |
+| `verified` | The receipt passed local verification. You can verify or export it offline. |
+
+If a response is lost, check `history` first. For `pending` use only the command below. It reconciles the saved request ID. Never resubmit the operation or change the ID or balance.
 
 ```sh
-python3 -IB second_brain.py --home "$DIR" --lang en sync ID
+python3 -IB second_brain.py --home "$DIR" --lang en sync "${EVENT_ID:?}"
 ```
 
-After an interruption, keep the same project and event ID. Check `history`
-before proceeding. A pending request never triggers a second issue call.
-CLI exit 3 means no verified receipt is available. Exit 2 signals an error.
+Exit 3 means the client has no verified receipt for this request. Exit 2 indicates an error.
 
 ## Verify and export offline
 
-With the verifier and trust profile configured, these commands need no API
-key or network. Choose a **new** export directory.
+Use the same `EVENT_ID` from `history` with status `verified`. With the verifier and trust profile configured, these commands run offline. Choose a **new** export directory.
 
 ```sh
 OUT="$HOME/garden-proof"
-python3 -IB second_brain.py --home "$DIR" verify ID
-python3 -IB second_brain.py --home "$DIR" export ID "$OUT"
-python3 -IB second_brain.py check-export "$OUT"
+python3 -IB second_brain.py --home "$DIR" --lang en verify "${EVENT_ID:?}"
+python3 -IB second_brain.py --home "$DIR" --lang en export "${EVENT_ID:?}" "$OUT"
+python3 -IB second_brain.py --lang en check-export "$OUT"
 ```
 
 An independent reviewer can run the last command with only `record.json`,
@@ -144,6 +151,36 @@ python3 -B brain.py check example/note.md example/raw/garden.txt \
   --verifier "${TIMELAYER_VERIFIER:?}"
 ```
 
+## R17 task journal
+
+[One ZIP for an agent task](R17.en.md) · [Одно поручение агента в одном ZIP](R17.ru.md) · [Un solo ZIP per l’incarico di un agente](R17.it.md)
+
+**R17.4** · Use `agent_run.py` with Python 3.10+. For `start`, set `--home` to a new path outside the code. Leave the last directory for `start` to create. Keep that path and mode throughout.
+
+- With `--mode run --count 2`, record both events locally. One receipt covers the pair after the final event. In `steps`, wait for verification before the next action.
+- `plan`, `start`, `record` and `status` use no quota. For a new task, select `--quota free`, `--quota paid` or `--quota free_then_paid` in both `agent_run.py plan` and `agent_run.py start`. To request a receipt explicitly, use the matching `sync --issue free`, `sync --issue paid` or `sync --issue free_then_paid`. The maximum is one receipt for the whole task in `run` or one per step in `steps`.
+- With explicit approval, `free_then_paid` uses Free first. It can draw on your existing paid balance only when confirmed operations have exhausted the daily or monthly Free allowance. No automatic purchase or top-up. A 429 response, lost connection or pending request alone never authorises paid issuance.
+- Unknown outcome? Only read the status by the original ID. Never repeat the action. For an already submitted request, use `sync` without `--issue` in the same `--home`. Halt at `STOP`.
+- Run `python3 -ISB agent_run.py --home "$DIR" status --report` using the original journal path. The `requests` list gives the receipt request ID (`request_id`) and SHA-256 (`action_hex`) for each step or the closed task. Use these for reconciliation. The task ID (`run_id`) identifies the whole journal.
+
 ## License
 
 Copyright 2026 TimeLayer. [Apache License 2.0](LICENSE).
+
+## Take a project with you
+
+Keep a separate working directory for each shop, employee, or agent. Save a private snapshot with all events, page revisions, receipt files and pending IDs. Set HOME_DIR to the existing journal directory or the entire TL-Agent run.
+
+Use Python 3.10+ from the extracted client directory. Use the original run folder, not its brain subfolder. Replace NEW_HOME and SHA256 below. Optional `--agent NAME` stops the export if any event belongs to a different agent. It does not filter notes or redact their text. The snapshot includes the project database and may contain private content. External attachments and account settings are not copied. The verifier checks receipt bindings. The original archive hash also covers unsigned notes and the snapshot boundary. Use trusted copies only. Never sync a live SQLite directory via cloud storage.
+
+```sh
+python3 -ISB portable.py save "HOME_DIR" Brain.zip --lang en
+```
+
+Keep the printed SHA-256 separately. Carry the closed ZIP on a USB drive or store a private encrypted copy in the cloud. The ZIP itself is not encrypted. Unzip locally, open index.html and select English, Italian or Russian. Open verify.html and choose audit.json to check all receipts offline. For an independent check use portable-viewer.html from a separate trusted download.
+
+Restore into a new local directory using the saved digest. Continue from one current copy. No API key is needed to read the snapshot.
+
+```sh
+python3 -ISB portable.py restore Brain.zip "NEW_HOME" --sha256 SHA256
+```

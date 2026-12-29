@@ -46,7 +46,7 @@ def record(event, args):
                "--home", args.home.expanduser().absolute(), "--lang", args.lang, "record"]
     env = {}
     if args.receipt:
-        command.append("--receipt")
+        command.extend(["--receipt", args.source])
         for name in ("TIMELAYER_API_KEY", "TIMELAYER_VERIFIER", "TIMELAYER_TRUST"):
             if name in os.environ:
                 env[name] = os.environ[name]
@@ -59,17 +59,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--home", required=True, type=Path, metavar="DIR")
     parser.add_argument("--receipt", action="store_true", help="Request a receipt after recording")
-    parser.add_argument("--lang", choices=("ru", "en"), default="ru")
+    parser.add_argument("--lang", choices=("ru", "en", "it"), default="ru")
+    group = parser.add_mutually_exclusive_group()
+    for flag in ("--free", "--paid", "--free-then-paid"):
+        group.add_argument(flag, dest="source", action="store_const", const=flag)
     args = parser.parse_args()
+    if bool(args.source) != args.receipt:
+        parser.error("Usa --receipt con una sola opzione tra --free, --paid e --free-then-paid" if args.lang == "it" else
+                  "Use --receipt with exactly one of --free, --paid or --free-then-paid")
     try:
         event = check_garden()
     except (ValueError, OSError, subprocess.SubprocessError):
-        print("Garden check failed. No event was submitted.", file=sys.stderr)
+        print("Verifica dell’orto non riuscita. Nessun evento inviato." if args.lang == "it" else
+              "Garden check failed. No event was submitted.", file=sys.stderr)
         return 1
     try:
         return record(event, args)
     except (OSError, RuntimeError):
-        print("Unable to start the Second Brain CLI.", file=sys.stderr)
+        print("Impossibile avviare Second Brain." if args.lang == "it" else
+              "Unable to start the Second Brain CLI.", file=sys.stderr)
         return 2
 
 

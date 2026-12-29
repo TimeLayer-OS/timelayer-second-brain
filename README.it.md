@@ -1,0 +1,121 @@
+# TimeLayer Second Brain · Un diario locale con wiki
+
+[English](README.md) · [Русский](README.ru.md)
+
+Crea un progetto per l’orto, controlla due citazioni della nota di esempio e ritrova il risultato nella cronologia. Per questa prova offline bastano **Python 3.10+** e la libreria standard. Esegui i comandi dalla cartella principale del pacchetto.
+
+## Controlla la nota
+
+```sh
+python3 -B brain.py hash example/raw/garden.txt
+python3 -B brain.py check example/note.md example/raw/garden.txt
+```
+
+`hash` mostra lo SHA-256 del [diario dell’orto](example/raw/garden.txt). `check` confronta le citazioni della [nota](example/note.md) con le righe 2 e 3 del diario e controlla l’impronta dell’intera fonte. Cerca `MATCH 2` su stderr e lo SHA-256 della nota su stdout.
+
+## Registra la verifica e apri la wiki
+
+Usa `~/garden-brain` come cartella privata del progetto, fuori dal codice. Per la prima registrazione scegli un percorso nuovo o una cartella vuota. Mantieni sempre lo stesso `--home "$DIR"`.
+
+Usa `--lang it` per i messaggi e i titoli della wiki in italiano. Puoi scegliere anche `--lang en` o `--lang ru` (lingua predefinita). In `second_brain.py` indica la lingua prima del sottocomando. I testi di esempio restano in inglese. Cambiare lingua conserva il testo e gli ID degli eventi.
+
+```sh
+DIR="$HOME/garden-brain"
+python3 -IB example/agent.py --home "$DIR" --lang it
+python3 -IB second_brain.py --home "$DIR" --lang it record < example/action.json
+python3 -IB second_brain.py --home "$DIR" --lang it history
+python3 -IB second_brain.py --home "$DIR" --lang it wiki
+```
+
+L’[esempio automatico](example/agent.py) registra il controllo riuscito. `record` legge da stdin il [secondo evento](example/action.json), una decisione editoriale ancora aperta. Su un progetto nuovo `history` mostra due ID con stato `local`. `history` richiede una cartella di progetto esistente con `knowledge.sqlite3`. Apri `~/garden-brain/wiki.html` per leggere il testo completo. `wiki` rigenera la pagina.
+
+Il secondo evento ha `outcome=unknown`. Consulta solo lo stato presso il destinatario con l’ID originale dell’azione. Non ripetere l’azione e non assegnare un altro ID.
+
+## Aggiungi una pagina di appunti
+
+Salva una copia della nota come pagina locale.
+
+```sh
+python3 -IB second_brain.py --home "$DIR" --lang it page --title "Osservazioni" < example/note.md
+```
+
+Assegna a `PAGE_ID` il valore `id` restituito da `page`. Leggi la cronologia delle versioni e aggiungi `--show-text` solo per vedere anche il testo privato.
+
+```sh
+python3 -IB second_brain.py --home "$DIR" --lang it revisions "${PAGE_ID:?}"
+```
+
+Per aggiornare la pagina usa `page` con `--title`, `--id` e `--version` indicando la versione corrente e fornendo il nuovo testo UTF-8 su stdin. La wiki e la base dati contengono testo in chiaro.
+
+## Richiedi una ricevuta facoltativa
+
+Le operazioni locali qui sopra non consumano quota. Per emettere e verificare una ricevuta prepara [tl-net-verify](https://timelayer-os.com/downloads/timelayer-verifier.zip) e il [profilo TLNET01](https://timelayer-os.com/downloads/TimeLayer-TLNET01-trust.zip) da fonti fidate, indipendenti dalla ricevuta. Imposta `TIMELAYER_VERIFIER` sul percorso assoluto dell’eseguibile e `TIMELAYER_TRUST` sulla cartella del profilo estratto. Fornisci `TIMELAYER_API_KEY` al solo processo richiedente tramite un gestore locale di segreti. Non inserire mai la chiave nei comandi, nei messaggi o nel registro.
+
+Controlla il saldo nel [pannello](https://cabinet.timelayer-os.com/dashboard). In `history` scegli un nuovo evento `local` con esito noto, ad esempio il controllo delle citazioni. Assegna il suo `id` a `EVENT_ID`. Il comando seguente autorizza l’uso di una ricevuta gratuita se la quota è disponibile. Il servizio riceve l’ID della richiesta, l’impronta del record e il saldo selezionato. Il testo resta in locale.
+
+```sh
+python3 -IB second_brain.py --home "$DIR" --lang it sync "${EVENT_ID:?}" --free
+```
+
+L’uso esclusivo del saldo a pagamento richiede un’autorizzazione separata e l’opzione `--paid` al posto di `--free` per una nuova richiesta. Non cambiare saldo dopo l’invio.
+
+Per un nuovo evento in `second_brain.py` scegli una sola opzione. `--free` usa solo la quota Free e `--paid` solo il saldo acquistato. Per autorizzare il passaggio da Free al saldo acquistato usa `record --receipt --free-then-paid` con l’evento su stdin **oppure** `sync ID --free-then-paid` per un evento `local` già registrato con esito noto. Sostituisci `ID` con l’ID dell’evento indicato in `history`. Ogni evento può consumare al massimo una ricevuta. Se perdi la risposta, controlla `history`. Per `pending` usa solo `sync ID` nel progetto originale senza opzioni di spesa.
+
+Con il tuo consenso esplicito, `free_then_paid` usa prima la quota Free. Può usare il saldo già acquistato solo quando le operazioni confermate hanno esaurito la quota Free giornaliera o mensile. Nessun acquisto o rinnovo automatico del saldo. Un errore 429, un’interruzione della connessione o una richiesta in sospeso non autorizzano da soli l’uso del saldo a pagamento.
+
+## Stato di una richiesta già inviata
+
+Se la risposta manca, controlla prima `history`. Per un evento `pending` usa solo `sync ID` senza opzioni di spesa nel progetto originale. Imposta `EVENT_ID` sull’`id` dell’evento già inviato. Il client controlla la richiesta salvata con lo stesso ID.
+
+```sh
+python3 -IB second_brain.py --home "$DIR" --lang it sync "${EVENT_ID:?}"
+```
+
+Il valore `verified` indica che la verifica locale è riuscita. In caso di `STOP` fermati.
+
+## Verifica ed esporta offline
+
+Usa un evento `verified` e una cartella di destinazione nuova. Mantieni configurati il verificatore e il profilo di fiducia.
+
+```sh
+OUT="$HOME/garden-proof"
+python3 -IB second_brain.py --home "$DIR" --lang it verify "${EVENT_ID:?}"
+python3 -IB second_brain.py --home "$DIR" --lang it export "${EVENT_ID:?}" "$OUT"
+python3 -IB second_brain.py --lang it check-export "$OUT"
+```
+
+Chi riceve `record.json` e `receipt.zip` può eseguire l’ultimo comando con una propria installazione fidata, senza aprire il tuo database. L’esportazione contiene il testo dell’evento. Condividila solo con persone autorizzate.
+
+## Registro dell’incarico R17
+
+[Un solo ZIP per l’incarico di un agente](R17.it.md) · [One ZIP for an agent task](R17.en.md) · [Одно поручение агента в одном ZIP](R17.ru.md)
+
+**R17.4** · Usa `agent_run.py` con Python 3.10+. Per `start` indica in `--home` un percorso nuovo fuori dal codice. Lascia che `start` crei l’ultima cartella. Mantieni lo stesso percorso e la modalità scelta.
+
+- Con `--mode run --count 2` registra entrambi gli eventi in locale. Una sola ricevuta copre la coppia dopo l’evento finale. In `steps` attendi la verifica prima dell’azione successiva.
+- `plan`, `start`, `record` e `status` non consumano quota. Per un nuovo incarico scegli la stessa opzione in `agent_run.py plan` e `agent_run.py start` fra `--quota free`, `--quota paid` e `--quota free_then_paid`. Per richiedere una ricevuta usa il comando corrispondente fra `sync --issue free`, `sync --issue paid` e `sync --issue free_then_paid`. Il massimo è una ricevuta per l’intero incarico in `run` oppure una per ogni passaggio in `steps`.
+- Con il tuo consenso esplicito, `free_then_paid` usa prima la quota Free. Può usare il saldo già acquistato solo quando le operazioni confermate hanno esaurito la quota Free giornaliera o mensile. Nessun acquisto o rinnovo automatico del saldo. Un errore 429, un’interruzione della connessione o una richiesta in sospeso non autorizzano da soli l’uso del saldo a pagamento.
+- Se l’esito è incerto, consulta solo lo stato tramite l’ID originale. Non ripetere l’azione. Per una richiesta già inviata usa `sync` senza `--issue` con lo stesso `--home`. Fermati in caso di `STOP`.
+- Nella cartella del programma esegui `python3 -ISB agent_run.py --home "$DIR" status --report` con il percorso del registro originale. In `requests` trovi l’ID della richiesta di ricevuta (`request_id`) e il suo SHA-256 (`action_hex`) per ogni passaggio o per l’incarico concluso. Confrontali con i dati nel tuo account. `run_id` identifica l’intero incarico.
+
+## Licenza
+
+Copyright 2026 TimeLayer. [Apache License 2.0](LICENSE).
+
+## Porta il progetto con te
+
+Usa una cartella separata per ogni negozio, dipendente o agente. La copia contiene eventi, revisioni delle pagine, ricevute e identificativi delle richieste in sospeso. Sostituisci HOME_DIR con il percorso del registro o con la cartella completa di un’esecuzione di TL-Agent.
+
+Usa Python 3.10+ dalla cartella estratta. Indica la cartella completa di TL-Agent anziché la sottocartella brain. Sostituisci NEW_HOME e SHA256. L’opzione `--agent NOME` interrompe il salvataggio se trova eventi di altri agenti. Include comunque tutte le note per intero. Il database può contenere dati personali. Allegati esterni e impostazioni dell’account sono esclusi. Il verificatore controlla il legame tra registrazioni e ricevute. Il valore originale dell’archivio copre anche le note non firmate e la composizione della copia. Apri solo copie attendibili. Non sincronizzare un database attivo tramite cloud.
+
+```sh
+python3 -ISB portable.py save "HOME_DIR" Brain.zip --lang it
+```
+
+Conserva separatamente il valore SHA-256 restituito. Trasporta lo ZIP su una chiavetta o salva una copia cifrata nel tuo spazio cloud privato. Lo ZIP non è cifrato. Estrai i file e apri index.html in inglese, italiano o russo. Per verificare tutte le ricevute offline, apri verify.html e seleziona audit.json. Per un controllo indipendente usa portable-viewer.html da una seconda copia attendibile del programma.
+
+Ripristina in una nuova cartella locale con il valore salvato e prosegui da una sola copia aggiornata. Per leggere la copia non serve una chiave API.
+
+```sh
+python3 -ISB portable.py restore Brain.zip "NEW_HOME" --sha256 SHA256
+```

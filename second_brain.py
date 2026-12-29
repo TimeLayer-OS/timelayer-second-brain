@@ -19,6 +19,16 @@ LIMIT = 64 * 1024
 WIKI_MARK = '<!doctype html>\n<!-- TimeLayer Second Brain / local wiki -->\n'
 
 
+def balance(cmd):
+    group = cmd.add_mutually_exclusive_group()
+    group.add_argument("--free", dest="source", action="store_const", const="free",
+                       help="Только бесплатный остаток / Use free allowance only")
+    group.add_argument("--free-then-paid", dest="source", action="store_const", const="free_then_paid",
+                       help="Сначала Free, затем купленный остаток / Free first, then prepaid balance / Prima Free, poi il saldo acquistato")
+    group.add_argument("--paid", dest="source", action="store_const", const="paid",
+                       help="Списать одну платную квитанцию / Spend one paid receipt")
+
+
 def parser():
     cli = argparse.ArgumentParser(
         description="TimeLayer Second Brain · Личная вики / Personal wiki",
@@ -26,7 +36,7 @@ def parser():
         allow_abbrev=False)
     cli.add_argument("--home", metavar="DIR", type=Path,
                      help="Личная папка одного проекта / Private directory for one project")
-    cli.add_argument("--lang", choices=("ru", "en"), default="ru",
+    cli.add_argument("--lang", choices=("ru", "en", "it"), default="ru",
                      help="Язык вики и сообщений / Wiki and message language (default: ru)")
     cmds = cli.add_subparsers(dest="command", required=True)
     record = cmds.add_parser("record", allow_abbrev=False,
@@ -37,12 +47,15 @@ def parser():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     record.add_argument("--receipt", action="store_true",
                         help="Запросить квитанцию после записи / Request a receipt after saving")
+    balance(record)
     for name, help_text in (
             ("sync", "Запросить или уточнить статус квитанции / Request or check a receipt"),
             ("verify", "Перепроверить квитанцию локально / Recheck a receipt offline"),
             ("export", "Сохранить record.json и receipt.zip / Export record.json and receipt.zip")):
-        cmd = cmds.add_parser(name, help=help_text, description=help_text)
+        cmd = cmds.add_parser(name, help=help_text, description=help_text, allow_abbrev=False)
         cmd.add_argument("id", metavar="ID")
+        if name == "sync":
+            balance(cmd)
         if name == "export":
             cmd.add_argument("dest", type=Path, metavar="NEW_DIR")
     cmds.add_parser("wiki", help="Обновить wiki.html / Rebuild wiki.html")
@@ -151,7 +164,7 @@ def wiki_lock(home):
             os.close(fd)
 
 
-def publish(journal, home, lang):
+def publish(journal, home, lang, *, page_view=None):
     from app.store import Store
     store = Store(home / "knowledge.sqlite3")
     path = home / "wiki.html"
@@ -164,6 +177,8 @@ def publish(journal, home, lang):
                     raise ValueError("unrelated file")
         pages = store.state()["pages"]
         rows = journal.rows()
+        if page_view is not None and pages:
+            pages = page_view(pages, rows)
         data = render(rows, lang, pages).encode("utf-8")
         with tempfile.NamedTemporaryFile(dir=home, delete=False) as tmp:
             name = Path(tmp.name)
@@ -199,14 +214,22 @@ def export(row, destination):
         raise
 
 
-def request(journal, row):
-    if row["status"] == "verified":
+def request(journal, row, source):
+    if row["status"] == "verified" or (row["status"] == "local" and not source):
         return row
     try:
         bundled("proof")
         from app import proof
         proof.preflight()
-        return journal.sync(row["event"]["id"], proof.transport, proof.verifier)
+        if row["status"] == "local":
+            proof.check_quota(source)
+        def send(mode, rid, digest):
+            if mode == "issue":
+                if row["status"] != "local":
+                    raise ValueError("Read only")
+                return proof.transport(mode, rid, digest, quota_source=source)
+            return proof.transport(mode, rid, digest)
+        return journal.sync(row["event"]["id"], send, proof.verifier)
     except Exception:
         # Journal alone decides whether an issue was attempted. Never retry
         # on an exception or infer refusal from a lost response.
@@ -240,13 +263,17 @@ def check_export(directory):
 def main():
     cli = parser()
     args = cli.parse_args()
+    if args.command == "record" and args.source and not args.receipt:
+        cli.error("Usa --receipt con una sola opzione tra --free, --paid e --free-then-paid" if args.lang == "it" else
+                  "Use --receipt with exactly one of --free, --paid or --free-then-paid")
     if args.command != "check-export" and args.home is None:
-        cli.error("--home DIR is required")
-    def tr(ru, en):
-        return ru if args.lang == "ru" else en
+        cli.error("Specifica --home DIR" if args.lang == "it" else "--home DIR is required")
+    def tr(ru, en, it):
+        return it if args.lang == "it" else ru if args.lang == "ru" else en
 
     problem = tr("Проверьте установку. Рядом с second_brain.py нужен комплект app/.",
-                 "Check the installation. The bundled app/ must be beside second_brain.py.")
+                 "Check the installation. The bundled app/ must be beside second_brain.py.",
+                 "Controlla l’installazione. La cartella app/ deve trovarsi accanto a second_brain.py.")
     try:
         for component in ("__init__", "store", "journal"):
             bundled(component)
@@ -256,12 +283,14 @@ def main():
         command = args.command
         if command == "check-export":
             problem = tr("Проверка экспорта не пройдена. Проверьте комплект и настройки верификатора.",
-                         "Export verification failed. Check the files and trusted verifier settings.")
+                         "Export verification failed. Check the files and trusted verifier settings.",
+                         "Verifica dell’esportazione non riuscita. Controlla i file e le impostazioni del verificatore attendibile.")
             check_export(args.directory)
             return 0
         if command == "page":
             problem = tr("Нужен непустой текст UTF-8 до 200 000 символов. Для изменения укажите ID и версию.",
-                         "Supply nonempty UTF-8 text up to 200,000 characters. Updates need an ID and version.")
+                         "Supply nonempty UTF-8 text up to 200,000 characters. Updates need an ID and version.",
+                         "Inserisci un testo UTF-8 non vuoto di massimo 200.000 caratteri. Per aggiornare la pagina indica l’ID e la versione.")
             if (args.id is None) != (args.version is None):
                 raise ValueError("incomplete page reference")
             body = sys.stdin.buffer.read(800001).decode("utf-8")
@@ -269,26 +298,35 @@ def main():
                 raise ValueError("invalid page")
         if command == "record":
             problem = tr("Нужен один JSON UTF-8 до 64 КиБ. См. record --help.",
-                         "Expected one UTF-8 JSON event up to 64 KiB. See record --help.")
+                         "Expected one UTF-8 JSON event up to 64 KiB. See record --help.",
+                         "È richiesto un solo evento JSON in UTF-8 di massimo 64 KiB. Consulta record --help.")
             event = read_event()
         problem = tr("Проверьте --home. Для record нужна новая или пустая личная папка либо существующая база проекта.",
-                     "Check --home. Use a new or empty private directory for record, or an existing project database.")
+                     "Check --home. Use a new or empty private directory for record, or an existing project database.",
+                     "Controlla --home. Per record usa una cartella privata nuova o vuota oppure un progetto con un database esistente.")
+        if command == "history":
+            problem = tr("Для history укажите в --home существующую папку проекта с базой knowledge.sqlite3.",
+                         "For history, set --home to an existing project directory containing knowledge.sqlite3.",
+                         "Per history indica con --home una cartella di progetto esistente che contenga knowledge.sqlite3.")
         db = project_path(args.home, command == "record" or (command == "page" and args.id is None))
         problem = tr("Не удалось открыть или проверить журнал проекта.",
-                     "Could not open or validate the project journal.")
+                     "Could not open or validate the project journal.",
+                     "Impossibile aprire o verificare il registro del progetto.")
         journal = Journal(db)
         if command in ("page", "revisions"):
             bundled("pages")
             from app import pages
             problem = tr("Проверьте заголовок, ID и актуальную версию страницы.",
-                         "Check the page title, ID and current version.")
+                         "Check the page title, ID and current version.",
+                         "Controlla il titolo, l’ID e la versione corrente della pagina.")
             if command == "revisions":
                 values = pages.history(journal, args.id)
                 emit(values if args.show_text else [{"id": v["id"], "version": v["version"]} for v in values])
             else:
                 value = pages.save_page(journal, args.title, body, args.id, args.version)
                 problem = tr("Страница записана. Обновите вики командой wiki.",
-                             "Page saved. Run wiki to refresh the view.")
+                             "Page saved. Run wiki to refresh the view.",
+                             "Pagina salvata. Esegui wiki per aggiornare la visualizzazione.")
                 publish(journal, db.parent, args.lang)
                 emit({"id": value["id"], "version": value["version"]})
             return 0
@@ -297,51 +335,60 @@ def main():
             return 0
         if command == "wiki":
             problem = tr("Не удалось проверить журнал или безопасно обновить wiki.html.",
-                         "Could not validate the journal or safely refresh wiki.html.")
+                         "Could not validate the journal or safely refresh wiki.html.",
+                         "Impossibile verificare il registro o aggiornare wiki.html in modo sicuro.")
             rows = publish(journal, db.parent, args.lang)
             emit({"wiki": "wiki.html", "lang": args.lang, "count": len(rows)})
             return 0
 
         if command == "record":
             problem = tr("Проверьте поля события, совпадение ID с содержимым и целостность базы.",
-                         "Check event fields, ID conflicts and database integrity.")
+                         "Check event fields, ID conflicts and database integrity.",
+                         "Controlla i campi dell’evento, eventuali conflitti di ID e l’integrità del database.")
             row = journal.record(event)
         else:
             problem = tr("Проверьте ID события и целостность журнала.",
-                         "Check the event ID and journal integrity.")
+                         "Check the event ID and journal integrity.",
+                         "Controlla l’ID dell’evento e l’integrità del registro.")
             row = journal.get(args.id)
 
         if command in ("record", "sync"):
             requested = command == "sync" or args.receipt
             problem = tr("Событие сохранено. Статус не подтверждён. Проверьте history и обновите wiki.",
-                         "Event saved. Status unconfirmed. Check history and refresh wiki.")
+                         "Event saved. Status unconfirmed. Check history and refresh wiki.",
+                         "Evento salvato. Stato non confermato. Consulta history e aggiorna la wiki.")
             if requested:
-                row = request(journal, row)
+                row = request(journal, row, args.source)
             problem = tr("Событие сохранено. Не удалось обновить wiki.html. Проверьте history и выполните wiki.",
-                         "Event saved. Could not refresh wiki.html. Check history and run wiki.")
+                         "Event saved. Could not refresh wiki.html. Check history and run wiki.",
+                         "Evento salvato. Impossibile aggiornare wiki.html. Consulta history ed esegui wiki.")
             publish(journal, db.parent, args.lang)
             needs_proof = requested
         else:
             needs_proof = True
             if row["status"] == "verified":
                 problem = tr("Независимая проверка не пройдена или недоступна. Экспорт не выполнялся.",
-                             "Independent verification failed or is unavailable. Nothing exported.")
+                             "Independent verification failed or is unavailable. Nothing exported.",
+                             "Verifica indipendente non riuscita o non disponibile. Nessun dato esportato.")
                 bundled("proof")
                 from app.proof import verify_zip
                 verify_zip(row["proof"], row["action_hex"])
                 if command == "export":
                     problem = tr("Для экспорта укажите новый каталог в доступной личной папке.",
-                                 "Specify a new export directory inside a writable private folder.")
+                                 "Specify a new export directory inside a writable private folder.",
+                                 "Per l’esportazione indica una nuova cartella in una directory privata in cui puoi scrivere.")
                     export(row, args.dest)
 
         emit(summary(row))
         if needs_proof and row["status"] != "verified":
             if row["status"] == "pending":
                 message = tr("Событие сохранено. Ответ ожидается. Отказ не подтверждён. Уточнить статус можно через sync ID.",
-                             "Event saved. Receipt pending. No refusal confirmed. Check later with sync ID.")
+                             "Event saved. Receipt pending. No refusal confirmed. Check later with sync ID.",
+                             "Evento salvato. Ricevuta in attesa. Nessun rifiuto confermato. Ricontrolla con sync ID.")
             else:
-                message = tr("Событие сохранено локально. Проверенной квитанции нет. Для запроса используйте sync ID.",
-                             "Event saved locally. No verified receipt. Request one with sync ID.")
+                message = tr("Событие сохранено локально. Проверенной квитанции нет. Для выдачи нужен выбор sync ID --free, sync ID --paid или sync ID --free-then-paid. Проверьте поддержку /v1/quota, доступ, настройки и остаток.",
+                             "Event saved locally. No verified receipt. Choose sync ID --free, sync ID --paid or sync ID --free-then-paid. Check /v1/quota support, eligibility, configuration and balance.",
+                             "Evento salvato in locale. Nessuna ricevuta verificata. Scegli sync ID --free, sync ID --paid oppure sync ID --free-then-paid. Controlla il supporto per /v1/quota, i requisiti di accesso, la configurazione e il saldo.")
             print(message, file=sys.stderr)
             return 3
         return 0
@@ -396,14 +443,14 @@ nav a{display:inline-block;margin-right:1rem}header{padding:1rem 0}h1{margin-bot
 
 
 def render(rows, lang, pages=()):
-    def tr(ru, en):
-        return ru if lang == "ru" else en
-    statuses = {"local": tr("Только локально", "Local only"),
-                "pending": tr("Ожидается ответ", "Pending"),
-                "verified": tr("Проверена", "Verified")}
-    outcomes = {"done": tr("Выполнено", "Done"), "failed": tr("Ошибка", "Failed"),
-                "unknown": tr("Неизвестно", "Unknown"), "cancelled": tr("Отменено", "Cancelled")}
-    title = tr("Личная вики", "Personal wiki")
+    def tr(ru, en, it):
+        return it if lang == "it" else ru if lang == "ru" else en
+    statuses = {"local": tr("Только локально", "Local only", "Solo in locale"),
+                "pending": tr("Ожидается ответ", "Pending", "In attesa"),
+                "verified": tr("Проверена", "Verified", "Verificata")}
+    outcomes = {"done": tr("Выполнено", "Done", "Completato"), "failed": tr("Ошибка", "Failed", "Non riuscito"),
+                "unknown": tr("Неизвестно", "Unknown", "Sconosciuto"), "cancelled": tr("Отменено", "Cancelled", "Annullato")}
+    title = tr("Личная вики", "Personal wiki", "Wiki personale")
     css_hash = base64.b64encode(sha256(STYLE.encode()).digest()).decode()
     policy = (f"default-src 'none'; script-src 'none'; style-src 'sha256-{css_hash}'; "
               "base-uri 'none'; form-action 'none'; object-src 'none'")
@@ -421,22 +468,22 @@ def render(rows, lang, pages=()):
         note = f'<p class="note" dir="auto">{escape(event["detail"])}</p>' if event["detail"] else ""
         articles.append(f"""
 <article id="{anchor}">
- <div class="row"><a class="version" href="#{anchor}">{tr("Версия", "Version")} {int(row["version"])}</a>
+ <div class="row"><a class="version" href="#{anchor}">{tr("Версия", "Version", "Versione")} {int(row["version"])}</a>
  <small>ID <bdi>{escape(event["id"])}</bdi></small></div>
- <p class="agent"><span class="muted">{tr("Агент", "Agent")}</span> <bdi>{escape(event["agent"])}</bdi></p>
+ <p class="agent"><span class="muted">{tr("Агент", "Agent", "Agente")}</span> <bdi>{escape(event["agent"])}</bdi></p>
  <h3 dir="auto">{escape(event["action"])}</h3>{note}
  <div class="row status">
-  <span>{tr("Итог", "Outcome")} · <strong class="{outcome}">{outcomes[outcome]}</strong></span>
-  <span>{tr("Квитанция", "Receipt")} · <strong class="{status}">{statuses[status]}</strong></span>
+  <span>{tr("Итог", "Outcome", "Esito")} · <strong class="{outcome}">{outcomes[outcome]}</strong></span>
+  <span>{tr("Квитанция", "Receipt", "Ricevuta")} · <strong class="{status}">{statuses[status]}</strong></span>
  </div>
- <details><summary>{tr("Данные для сверки", "Record identifiers")}</summary><dl>
- <dt>{tr("Страница", "Page")}</dt><dd>{escape(row["page_id"])}</dd>
+ <details><summary>{tr("Данные для сверки", "Record identifiers", "Identificativi della registrazione")}</summary><dl>
+ <dt>{tr("Страница", "Page", "Pagina")}</dt><dd>{escape(row["page_id"])}</dd>
  <dt>SHA-256 · record.json</dt><dd>{digest}</dd></dl></details>
 </article>""")
     links = "".join(f'<a href="#{anchor}"><bdi>{escape(agent)}</bdi></a>'
                     for agent, anchor in agents.items())
     if links:
-        links = f'<nav><h2>{tr("Последнее по агентам", "Latest by agent")}</h2>{links}</nav>'
+        links = f'<nav><h2>{tr("Последнее по агентам", "Latest by agent", "Ultima azione per agente")}</h2>{links}</nav>'
     stats = "".join(f'<div class="row"><span>{label}</span><b>{counts[key]}</b></div>'
                     for key, label in statuses.items())
     journal_ids = {row["page_id"] for row in rows}
@@ -445,14 +492,14 @@ def render(rows, lang, pages=()):
         if page["id"] in journal_ids:
             continue
         notes.append(f"""<details>
-<summary><bdi>{escape(page["title"])}</bdi> · <small>{tr("Версия", "Version")} {int(page["version"])}</small></summary>
+<summary><bdi>{escape(page["title"])}</bdi> · <small>{tr("Версия", "Version", "Versione")} {int(page["version"])}</small></summary>
 <small>ID · {escape(page["id"])}</small>
 <p class="note" dir="auto">{escape(page["body"])}</p></details>""")
     library = ""
     if notes:
         library = f"""<section class="pages" id="pages">
-<h2>{tr("Страницы проекта", "Project pages")} · {len(notes)}</h2>{"".join(notes)}</section>"""
-    content = "".join(articles) or tr("<p>Записей пока нет.</p>", "<p>No entries yet.</p>")
+<h2>{tr("Страницы проекта", "Project pages", "Pagine del progetto")} · {len(notes)}</h2>{"".join(notes)}</section>"""
+    content = "".join(articles) or tr("<p>Записей пока нет.</p>", "<p>No entries yet.</p>", "<p>Nessuna registrazione.</p>")
     return WIKI_MARK + f"""<html lang="{lang}">
 <head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{policy}">
@@ -460,15 +507,16 @@ def render(rows, lang, pages=()):
 <meta name="format-detection" content="telephone=no,email=no,address=no">
 <title>{title} · TimeLayer Second Brain</title><style>{STYLE}</style></head>
 <body id="top"><header><span class="brand">TimeLayer · Second Brain</span>
-<small>{tr("Обновлено", "Updated")} <time>{updated}</time></small></header>
-<main><aside><span class="label">{tr("История проекта", "Project history")}</span>
+<small>{tr("Обновлено", "Updated", "Aggiornata il")} <time>{updated}</time></small></header>
+<main><aside><span class="label">{tr("История проекта", "Project history", "Cronologia del progetto")}</span>
 <h1>{title}</h1>{stats}
 <p class="muted">{tr("Квитанция подтверждает запись. Итог действия сообщает агент. Ожидание ответа не означает отказ.",
-                    "A receipt verifies the record. The agent reports the outcome. A pending response does not imply refusal.")}</p>
-{links}</aside><div>{library}<section><div class="row"><h2>{tr("Действия", "Actions")} · {len(rows)}</h2>
-<small>{tr("Сначала новые", "Newest first")}</small></div>{content}</section></div></main>
-<footer><span>{tr("Локальная копия · личные записи", "Local copy · private notes")}</span>
-<a href="#top">{tr("Наверх", "Back to top")} ↑</a></footer></body></html>"""
+                    "A receipt verifies the record. The agent reports the outcome. A pending response does not imply refusal.",
+                    "La ricevuta conferma la registrazione. L’agente comunica l’esito dell’azione. Una risposta in attesa non equivale a un rifiuto.")}</p>
+{links}</aside><div>{library}<section><div class="row"><h2>{tr("Действия", "Actions", "Azioni")} · {len(rows)}</h2>
+<small>{tr("Сначала новые", "Newest first", "Prima le più recenti")}</small></div>{content}</section></div></main>
+<footer><span>{tr("Локальная копия · личные записи", "Local copy · private notes", "Copia locale · note private")}</span>
+<a href="#top">{tr("Наверх", "Back to top", "Torna in alto")} ↑</a></footer></body></html>"""
 
 
 if __name__ == "__main__":

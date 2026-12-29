@@ -1,6 +1,6 @@
 """Opt-in TimeLayer transport and local TLNET01 verification.
 
-Call preflight() before journal.sync(event_id, transport, verifier).
+For new requests check_quota(source) before journal.sync and bind quota_source on transport.
 With an application-provided trusted transport, call preflight(require_key=False)
 and pass that callable to journal.sync instead of transport. No network activity
 takes place during import, preflight or proof verification.
@@ -94,13 +94,15 @@ def _unique_pairs(pairs):
     return result
 
 
-def transport(mode: str, request_id: str, action_hex: str) -> dict:
+def transport(mode: str, request_id: str, action_hex: str, *, quota_source=None) -> dict:
     """Perform exactly one direct HTTPS request. Never retry or follow redirects."""
     _check_request(request_id)
     _check_action(action_hex)
     if mode not in ("get", "issue", "reconcile"):
         raise ValueError("Invalid transport mode")
     if mode == "issue":
+        if quota_source not in ("free", "paid", "free_then_paid"):
+            raise ValueError("Explicit balance required")
         _profile()
     path = "/v1/receipts/" + request_id
     body = None
@@ -109,11 +111,22 @@ def transport(mode: str, request_id: str, action_hex: str) -> dict:
         headers["Content-Type"] = "application/json"
         if mode == "issue":
             path = "/v1/notarize"
-            body = json.dumps({"request_id": request_id, "action_hex": action_hex}).encode("ascii")
+            body = json.dumps({"request_id": request_id, "action_hex": action_hex,
+                               "quota_source": quota_source}).encode("ascii")
         else:
             path += "/reconcile"
             body = b"{}"
 
+    code, obj = _exchange(path, body, headers)
+    if code not in (200, 202):
+        return {"http": code}
+    if (type(obj) is not dict or obj.get("request_id") != request_id
+            or obj.get("action_hex") != action_hex or type(obj.get("status")) is not str):
+        raise ValueError("Mismatched or missing receipt identity")
+    return {"http": code, **{k: obj[k] for k in _FIELDS if k in obj}}
+
+
+def _exchange(path, body, headers):
     # HTTPSConnection uses a direct socket, ignoring environment proxy settings.
     # Construct a verifying context explicitly so SSLKEYLOGFILE is never enabled.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -125,7 +138,7 @@ def transport(mode: str, request_id: str, action_hex: str) -> dict:
         with connection.getresponse() as reply:
             code = reply.status
             if code not in (200, 202):
-                return {"http": code}
+                return code, None
             data = reply.read(_MAX_BODY + 1)
     except (OSError, http.client.HTTPException):
         raise RuntimeError("TimeLayer request failed") from None
@@ -137,10 +150,37 @@ def transport(mode: str, request_id: str, action_hex: str) -> dict:
         obj = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (ValueError, RecursionError):
         raise ValueError("Invalid TimeLayer response") from None
-    if (type(obj) is not dict or obj.get("request_id") != request_id
-            or obj.get("action_hex") != action_hex or type(obj.get("status")) is not str):
-        raise ValueError("Mismatched or missing receipt identity")
-    return {"http": code, **{k: obj[k] for k in _FIELDS if k in obj}}
+    return code, obj
+
+
+def check_quota(source):
+    """Require a compatible active API before the journal reserves a new request."""
+    if source not in ("free", "paid", "free_then_paid"):
+        raise ValueError("Explicit balance required")
+    code, q = _exchange("/v1/quota", None, {"Accept": "application/json",
+                                           "Authorization": "Bearer " + _key()})
+    if (code != 200 or type(q) is not dict or q.get("enabled") is not True
+            or q.get("eligible") is not True):
+        raise ValueError("Quota API unavailable or account not eligible")
+    def count(name):
+        value = q.get(name)
+        if type(value) is not int or value < 0:
+            raise ValueError("Invalid quota")
+        return value
+    if source != "paid":
+        day, month = count("day_remaining"), count("month_remaining")
+        if day > 10 or month > 200:
+            raise ValueError("Invalid quota")
+        if day and month:
+            if count("next_free_at") > count("server_time"):
+                raise ValueError("Wait for the next Free slot")
+            return
+        if source == "free":
+            raise ValueError("Free allowance unavailable")
+    # Keep the original policy in the one issuance request. Only the server
+    # can check confirmed use (including concurrent requests) atomically.
+    if not count("paid_remaining"):
+        raise ValueError("Paid balance unavailable")
 
 
 def verify_zip(blob: bytes, action_hex: str) -> None:

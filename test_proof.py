@@ -56,28 +56,28 @@ class AdapterTest(unittest.TestCase):
             proof.preflight()
         os.environ["TIMELAYER_API_KEY"] = "invalid"
         with self.assertRaises(ValueError):
-            proof.transport("issue", REQUEST, ACTION)
+            proof.transport("issue", REQUEST, ACTION, quota_source="free")
         self.connection.assert_not_called()
         self.run.assert_not_called()
 
     def test_missing_or_incompatible_profile_prevents_issue(self):
         os.environ["TIMELAYER_VERIFIER"] = str(self.root / "timelayer-verifier")
         with self.assertRaises(ValueError):
-            proof.transport("issue", REQUEST, ACTION)
+            proof.transport("issue", REQUEST, ACTION, quota_source="free")
         os.environ["TIMELAYER_VERIFIER"] = str(self.binary)
         (self.root / "pin.hex").write_text("bad", encoding="ascii")
         with self.assertRaises(ValueError):
-            proof.transport("issue", REQUEST, ACTION)
+            proof.transport("issue", REQUEST, ACTION, quota_source="free")
         self.connection.assert_not_called()
 
     def test_wire_requests(self):
         prefix = "/v1/receipts/" + REQUEST
         for index, (mode, method, path, body) in enumerate((
-            ("issue", "POST", "/v1/notarize", {"request_id": REQUEST, "action_hex": ACTION}),
+            ("issue", "POST", "/v1/notarize", {"request_id": REQUEST, "action_hex": ACTION, "quota_source": "free"}),
             ("get", "GET", prefix, None),
             ("reconcile", "POST", prefix + "/reconcile", {}),
         ), start=1):
-            self.assertEqual(proof.transport(mode, REQUEST, ACTION), CONFIRMED)
+            self.assertEqual(proof.transport(mode, REQUEST, ACTION, quota_source="free" if mode == "issue" else None), CONFIRMED)
             args, kw = self.connection.call_args
             self.assertEqual(args, ("api.timelayer-os.com",))
             self.assertTrue(kw["context"].check_hostname)
@@ -91,7 +91,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_redirect_is_terminal_and_http_status_cannot_be_spoofed(self):
         self.reply.status = 307
-        self.assertEqual(proof.transport("issue", REQUEST, ACTION), {"http": 307})
+        self.assertEqual(proof.transport("issue", REQUEST, ACTION, quota_source="free"), {"http": 307})
         self.client.request.assert_called_once()
         self.reply.read.assert_not_called()
         self.reply.status = 202
@@ -114,7 +114,7 @@ class AdapterTest(unittest.TestCase):
     def test_no_retry_after_disconnect(self):
         self.client.request.side_effect = OSError("disconnected")
         with self.assertRaises(RuntimeError):
-            proof.transport("issue", REQUEST, ACTION)
+            proof.transport("issue", REQUEST, ACTION, quota_source="free")
         self.client.request.assert_called_once()
         self.client.close.assert_called_once()
 
